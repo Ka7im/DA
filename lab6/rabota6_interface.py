@@ -94,7 +94,8 @@ class HierarchicalAgglomerativeClustering:
         return np.asarray(rows, dtype=float)
 
 
-METRICS = {'Евклидово': 'euclidean', 'Манхэттенское': 'cityblock', 'Чебышёва': 'chebyshev'}
+METRICS = {'Евклидово': 'euclidean', 'Манхэттенское': 'cityblock', 'Чебышёва': 'chebyshev',
+           'Хэмминга (доля несовпадающих признаков)': 'hamming'}
 METHODS = {'Односвязный': 'single', 'Полносвязный': 'complete',
            'Среднее расстояние': 'average', 'Метод 1 (полусумма min и max)': 'method1',
            'Метод 2 (медиана расстояний)': 'method2'}
@@ -223,19 +224,26 @@ class Application:
         self.canvas.get_tk_widget().pack(fill='both',expand=True)
         mat = ttk.Frame(self.tabs,padding=6); self.tabs.add(mat,text='Матрицы')
         self.matrix_names = {'Исходная D':'d','Нестянутая (лаб. 3)':'expanded','Разность (лаб. 4)':'difference',
-                             'Ультраметрическая U':'ultra','Разность D − U':'ultra_difference','Матрица объединений Z':'z'}
+                             'Матрица объединений Z':'z'}
         self.matrix_choice = tk.StringVar(value=next(iter(self.matrix_names)))
         cb=ttk.Combobox(mat,textvariable=self.matrix_choice,values=list(self.matrix_names),state='readonly')
         cb.pack(fill='x',pady=4); cb.bind('<<ComboboxSelected>>',lambda e:self.show_matrix())
+        step_bar = ttk.Frame(mat)
+        step_bar.pack(fill='x', pady=4)
+        self.matrix_prev = ttk.Button(step_bar, text='← Назад', command=lambda: self.move_matrix_step(-1))
+        self.matrix_prev.pack(side='left')
+        ttk.Label(step_bar, text='Шаг:').pack(side='left', padx=(10, 4))
+        self.matrix_step = tk.StringVar(value='0')
+        self.matrix_step_box = ttk.Combobox(step_bar, textvariable=self.matrix_step, width=7, state='disabled')
+        self.matrix_step_box.pack(side='left')
+        self.matrix_step_box.bind('<<ComboboxSelected>>', lambda e: self.show_matrix())
+        self.matrix_next = ttk.Button(step_bar, text='Вперёд →', command=lambda: self.move_matrix_step(1))
+        self.matrix_next.pack(side='left', padx=8)
+        self.matrix_step_info = tk.StringVar(value='')
+        ttk.Label(mat, textvariable=self.matrix_step_info, wraplength=700).pack(anchor='w', pady=4)
         self.matrix_table=self.make_table(mat)
         hist=ttk.Frame(self.tabs,padding=6); self.tabs.add(hist,text='Шаги объединения')
         self.history_table=self.make_table(hist)
-        quality=ttk.LabelFrame(right,text='Характеристики и состав кластеров',padding=6)
-        quality.pack(fill='x')
-        self.summary=tk.StringVar(value='')
-        ttk.Label(quality,textvariable=self.summary,justify='left',wraplength=700).pack(anchor='w')
-        self.cluster_text=tk.Text(quality,height=4,wrap='word',font=('TkDefaultFont',10))
-        self.cluster_text.pack(fill='x'); self.cluster_text.configure(state='disabled')
         ttk.Label(root,textvariable=self.status,relief='sunken',anchor='w').pack(fill='x',side='bottom')
         self.set_data(self.data, self.source.get()); self.run()
 
@@ -263,9 +271,15 @@ class Application:
         self.data=data; self.source.set(name); self.spin.configure(to=len(data)); self.k.set(str(min(2,len(data))))
         self.fill_table(self.data_table,['№']+[f'X{i+1}' for i in range(data.shape[1])],
                         ([i+1]+[f'{x:g}' for x in row] for i,row in enumerate(data)))
-        self.result=None; self.ax.clear(); self.ax.set_title('Нажмите «Кластеризация»'); self.canvas.draw()
+        self.result=None
+        self.matrix_step.set('0')
+        self.matrix_step_box.configure(values=(), state='disabled')
+        self.matrix_prev.configure(state='disabled')
+        self.matrix_next.configure(state='disabled')
+        self.matrix_step_info.set('Нажмите «Кластеризация» для просмотра шагов')
+        self.ax.clear(); self.ax.set_title('Нажмите «Кластеризация»'); self.canvas.draw()
         for tree in (self.matrix_table,self.history_table): tree.delete(*tree.get_children())
-        self.summary.set(''); self.set_clusters(''); self.status.set(f'Объектов: {len(data)} | Признаков: {data.shape[1]}')
+        self.status.set(f'Объектов: {len(data)} | Признаков: {data.shape[1]}')
 
     def example(self):
         self.set_data(EXAMPLE.copy(),'Пример из лабораторных № 2–5')
@@ -275,9 +289,6 @@ class Application:
         if path:
             try: self.set_data(load_data(path),Path(path).name)
             except (ValueError,OSError) as exc: messagebox.showerror('Ошибка загрузки',str(exc))
-
-    def set_clusters(self,text):
-        self.cluster_text.configure(state='normal'); self.cluster_text.delete('1.0','end'); self.cluster_text.insert('1.0',text); self.cluster_text.configure(state='disabled')
 
     def run(self):
         try:
@@ -295,19 +306,54 @@ class Application:
             if 1<k<n and r['monotonic'] and z[n-k-1,2]<z[n-k,2]:
                 self.ax.axhline((z[n-k-1,2]+z[n-k,2])/2,ls='--',color='gray')
             self.ax.set(title=self.method.get(),xlabel='Номер объекта',ylabel='Расстояние объединения'); self.ax.grid(axis='y',alpha=.2); self.canvas.draw()
-            def fmt(x): return 'не определено' if x is None else f'{x:.6g}'
-            self.summary.set(f"Слияний: {n-1}   |   Кластеров: {k}   |   Монотонность: {'да' if r['monotonic'] else 'нет'}\n"
-                             f"Макс. отклонение: {fmt(r['maximum'])}   |   Сумма отклонений: {fmt(r['total'])}   |   VAF: {fmt(r['vaf'])}")
-            self.set_clusters('\n'.join(f'Кластер {i+1}: '+', '.join(str(x+1) for x in c) for i,c in enumerate(r['clusters'])))
             self.fill_table(self.history_table,['Шаг','Кластер A','Кластер B','Расстояние','Объектов'],
                             ([i+1,', '.join(str(x+1) for x in h['merged'][0]),', '.join(str(x+1) for x in h['merged'][1]),f"{h['distance']:.6g}",sum(map(len,h['merged']))] for i,h in enumerate(r['model'].history_)))
+            self.matrix_step_box.configure(values=tuple(range(n)), state='readonly')
+            self.matrix_step.set(str(n-k))
             self.show_matrix(); self.tabs.select(0); self.status.set('Кластеризация завершена | '+self.metric.get()+' | '+self.method.get())
         except (ValueError,OverflowError) as exc: messagebox.showerror('Ошибка кластеризации',str(exc))
 
+    def move_matrix_step(self, delta):
+        if self.result is None:
+            return
+        last = len(self.result['z'])
+        self.matrix_step.set(str(max(0, min(last, int(self.matrix_step.get()) + delta))))
+        self.show_matrix()
+
     def show_matrix(self):
-        if self.result is None: return
-        key=self.matrix_names[self.matrix_choice.get()]; m=self.result[key]
-        headers=['Шаг','ID A','ID B','Высота','Размер'] if key=='z' else ['№']+[str(i+1) for i in range(len(m))]
+        if self.result is None:
+            return
+        r = self.result
+        step = int(self.matrix_step.get())
+        n = len(r['d'])
+        clusters = [[i] for i in range(n)] if step == 0 else r['model'].history_[step-1]['clusters']
+        key = self.matrix_names[self.matrix_choice.get()]
+        if key == 'd':
+            m = r['d']
+        elif key == 'z':
+            m = r['z'][:step]
+        else:
+            expanded = np.zeros_like(r['d'])
+            for i, a in enumerate(clusters):
+                for b in clusters[i+1:]:
+                    value = r['model']._cluster_distance(a, b)
+                    expanded[np.ix_(a, b)] = expanded[np.ix_(b, a)] = value
+            m = expanded if key == 'expanded' else r['d'] - expanded
+        self.matrix_prev.configure(state='normal' if step > 0 else 'disabled')
+        self.matrix_next.configure(state='normal' if step < n-1 else 'disabled')
+        info = f'Шаг {step} из {n-1} | Кластеров: {len(clusters)}'
+        if step == 0:
+            info += ' | До первого объединения'
+        else:
+            record = r['model'].history_[step-1]
+            left, right = record['merged']
+            info += f" | Объединены {[i+1 for i in left]} и {[i+1 for i in right]}, расстояние: {record['distance']:.6g}"
+        if key == 'd':
+            info += '\nИсходная матрица одинакова на всех шагах.'
+        elif key == 'z':
+            info += '\nПоказаны объединения до выбранного шага включительно.'
+        self.matrix_step_info.set(info)
+        headers=['Шаг','ID A','ID B','Высота','Размер'] if key=='z' else ['№']+[str(i+1) for i in range(n)]
         self.fill_table(self.matrix_table,headers,([i+1]+[f'{x:.6g}' for x in row] for i,row in enumerate(m)))
 
 
